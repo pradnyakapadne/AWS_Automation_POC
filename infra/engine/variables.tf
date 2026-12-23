@@ -53,6 +53,15 @@ variable "owner_write_resource_ids" {
     error_message = "Owner write targets must be exact resource IDs, without wildcards."
   }
 }
+variable "owner_write_scope" {
+  description = "Explicit POC resource IDs or separately approved account-wide EC2, EBS and EIP owner tagging in Mumbai."
+  type        = string
+  default     = "explicit"
+  validation {
+    condition     = contains(["explicit", "account"], var.owner_write_scope)
+    error_message = "Select explicit or account owner write scope."
+  }
+}
 variable "owner_write_require_absent" {
   description = "Require the owner tag to be absent at IAM authorization time for an absent-tag-only demonstration."
   type        = bool

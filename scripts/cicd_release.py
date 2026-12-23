@@ -19,7 +19,7 @@ import boto3
 ROOT = Path(__file__).resolve().parents[1]
 REGION = "ap-south-1"
 POC = "custodian-poc"
-REPOSITORY = "pradnyakapadne/AWS_Automation_Resources_POC"
+REPOSITORY = "pradnyakapadne/AWS_Automation_POC"
 TARGETS = {"common": "reporter", "engine": "scanner"}
 COMPUTED_CODE_FIELDS = {
     "code_sha256", "last_modified", "qualified_arn", "qualified_invoke_arn",

@@ -1,7 +1,7 @@
 locals {
   poc         = "custodian-poc"
   region      = "ap-south-1"
-  repository  = "pradnyakapadne/AWS_Automation_Resources_POC"
+  repository  = "pradnyakapadne/AWS_Automation_POC"
   oidc_host   = "token.actions.githubusercontent.com"
   bucket_name = "${local.poc}-${var.account_id}-${local.region}-cicd-state"
   policy_arn  = "arn:aws:s3:::${local.poc}-${var.account_id}-${local.region}"

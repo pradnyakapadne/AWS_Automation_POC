@@ -13,6 +13,41 @@ from tests.unit.test_core import FakeStore, SETTINGS, RUN, EMAIL, policies
 
 
 class InventoryIntegration(unittest.TestCase):
+    def test_account_scope_owner_tagging(self):
+        session = boto3.Session(aws_access_key_id="synthetic", aws_secret_access_key="synthetic",
+                                region_name=SETTINGS.region)
+        client = session.client("ec2")
+        fake_session = Mock()
+        fake_session.client.return_value = client
+        for owner in (None, ""):
+            with self.subTest(owner=owner), Stubber(client) as stub:
+                row = {"resource_type": "EBS", "resource_id": "vol-001", "owner": owner,
+                       "owner_status": "missing", "poc_id": None, "proposed_owner": EMAIL,
+                       "findings": ["missing-owner"]}
+                fresh = {"VolumeId": "vol-001", "State": "available",
+                         "Tags": [] if owner is None else [{"Key": "owner", "Value": owner}]}
+                tagged = dict(fresh, Tags=[{"Key": "owner", "Value": EMAIL}])
+                stub.add_response("create_tags", {}, {"DryRun": False, "Resources": ["vol-001"],
+                                                      "Tags": [{"Key": "owner", "Value": EMAIL}]})
+                try:
+                    with tempfile.TemporaryDirectory() as temp, patch(
+                            "src.scanner.inventory.SessionFactory", return_value=lambda: fake_session), patch(
+                            "src.scanner.tagging.describe", side_effect=[fresh, tagged]):
+                        apply_owner(row, client, SETTINGS, temp, True, {EMAIL}, scope="account")
+                    self.assertEqual(row["tag_action"], "applied")
+                    self.assertEqual(row["owner"], EMAIL)
+                    stub.assert_no_pending_responses()
+                finally:
+                    reset_session_cache()
+
+    def test_account_scope_skips_nonempty_owner(self):
+        row = {"resource_type": "EBS", "resource_id": "vol-001", "owner": "  ",
+               "poc_id": None, "proposed_owner": EMAIL}
+        with tempfile.TemporaryDirectory() as temp, patch("src.scanner.tagging.describe") as describe:
+            apply_owner(row, Mock(), SETTINGS, temp, True, {EMAIL}, scope="account")
+        self.assertEqual(row["tag_reason"], "owner-value-not-empty")
+        describe.assert_not_called()
+
     def test_scoped_custodian_tag_action(self):
         session = boto3.Session(aws_access_key_id="synthetic", aws_secret_access_key="synthetic",
                                region_name=SETTINGS.region)

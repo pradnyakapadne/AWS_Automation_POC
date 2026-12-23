@@ -19,22 +19,27 @@ def describe(client, kind, resource_id):
     return client.describe_addresses(AllocationIds=[resource_id])["Addresses"][0]
 
 
-def apply_owner(row, client, settings, directory, enabled, allowlist):
+def apply_owner(row, client, settings, directory, enabled, allowlist, scope="explicit"):
     proposal = row.get("proposed_owner")
     if not proposal:
         return
     if not enabled:
         row.update(tag_action="skipped", tag_reason="writes-disabled")
         return
-    if row.get("poc_id") != settings.poc:
+    if scope not in {"explicit", "account"} or (scope == "explicit" and row.get("poc_id") != settings.poc):
         row.update(tag_action="skipped", tag_reason="outside-write-scope")
+        return
+    if scope == "account" and row.get("owner") not in (None, ""):
+        row.update(tag_action="skipped", tag_reason="owner-value-not-empty")
         return
     kind, resource_id = row["resource_type"], row["resource_id"]
     resource, (_, id_key) = next((k, v) for k, v in TYPES.items() if v[0] == kind)
     try:
         load_resources([resource])
-        policy_data = {"name": "guarded-owner-tag", "resource": resource, "filters": [
-            {id_key: resource_id}, {"tag:poc_id": settings.poc},
+        filters = [{id_key: resource_id}]
+        if scope == "explicit":
+            filters.append({"tag:poc_id": settings.poc})
+        policy_data = {"name": "guarded-owner-tag", "resource": resource, "filters": filters + [
             {"or": [{"tag:owner": "absent"}, {"tag:owner": ""},
                     {"type": "value", "key": "tag:owner", "op": "regex", "value": r"^\s*$"}]}
         ], "actions": [{"type": "tag", "key": "owner", "value": proposal}]}
@@ -48,7 +53,8 @@ def apply_owner(row, client, settings, directory, enabled, allowlist):
         state = fresh.get("State")
         if isinstance(state, dict):
             state = state.get("Name")
-        if (fresh.get(id_key) != resource_id or current_tags.get("poc_id") != settings.poc
+        if (fresh.get(id_key) != resource_id or (scope == "explicit" and current_tags.get("poc_id") != settings.poc)
+                or (scope == "account" and current_tags.get("owner") not in (None, ""))
                 or owner_status(current_tags.get("owner"), allowlist)[0] != "missing"
                 or state in {"terminated", "shutting-down", "deleting", "deleted"}):
             row.update(tag_action="skipped", tag_reason="resource-changed")

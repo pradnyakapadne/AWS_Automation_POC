@@ -31,7 +31,7 @@ flowchart TD
     I --> J[Review final operational configuration]
 ```
 
-Use GitHub Actions in the confirmed public GitHub Free repository [AWS_Automation_Resources_POC](https://github.com/pradnyakapadne/AWS_Automation_Resources_POC). Local source publication and environment configuration remain pending. The [CI/CD local implementation guide](14_CICD_Local_Implementation_Guide.md) describes the prepared workflows and bootstrap.
+Use GitHub Actions in the currently designated repository [AWS_Automation_POC](https://github.com/pradnyakapadne/AWS_Automation_POC). The earlier bootstrap must be retargeted to this exact repository only after the deployment environment protections are verified. The [CI/CD local implementation guide](14_CICD_Local_Implementation_Guide.md) describes the prepared workflows and bootstrap.
 
 ## 3. Workstream A — CI/CD pipeline
 

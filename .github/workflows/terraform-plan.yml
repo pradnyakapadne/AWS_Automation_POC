@@ -1,0 +1,64 @@
+name: Prepare private Lambda release plan (approved)
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        type: choice
+        options: [engine, common]
+        required: true
+      image_digest:
+        description: Exact ECR sha256 digest for scanner (engine)
+        required: false
+        type: string
+      approval_reference:
+        description: Private approval record identifier
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: poc-terraform-release
+  cancel-in-progress: false
+jobs:
+  validate:
+    uses: ./.github/workflows/local-validation.yml
+  plan:
+    needs: validate
+    if: ${{ github.repository == 'pradnyakapadne/AWS_Automation_POC' && github.ref == 'refs/heads/main' && vars.AWS_RELEASE_ENABLED == 'true' && inputs.approval_reference != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: poc-terraform-plan
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ACCOUNT: ${{ secrets.AWS_ACCOUNT_ID }}
+      STACK: ${{ inputs.stack }}
+      IMAGE_DIGEST: ${{ inputs.image_digest }}
+      APPROVAL: ${{ inputs.approval_reference }}
+      AWS_REGION: ap-south-1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: '1.15.6'
+          terraform_wrapper: false
+      - run: python -m pip install --require-hashes -r requirements-dev.lock
+      - name: Build exact reporter package if selected
+        if: ${{ inputs.stack == 'common' }}
+        run: python -m scripts.build_reporter
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          aws-region: ap-south-1
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/custodian-poc-ci-tf-plan
+          allowed-account-ids: ${{ secrets.AWS_ACCOUNT_ID }}
+          mask-aws-account-id: true
+          role-duration-seconds: 900
+      - name: Prepare and store guarded code-only plan privately
+        run: |
+          python -m scripts.cicd_release plan --stack "$STACK" --account "$ACCOUNT" --revision "$GITHUB_SHA" --approval-reference "$APPROVAL" --image-digest "$IMAGE_DIGEST" --approved

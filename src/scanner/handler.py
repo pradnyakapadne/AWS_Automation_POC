@@ -70,7 +70,8 @@ def run_locked(settings, run, session, store, context):
             enabled = (os.environ.get("ENABLE_OWNER_TAG_WRITE") == "true" and not errors
                        and abs((observed - run.as_of).total_seconds()) <= 900)
             for row in records:
-                apply_owner(row, ec2, settings, directory, enabled, allowlist)
+                apply_owner(row, ec2, settings, directory, enabled, allowlist,
+                            scope=os.environ.get("OWNER_WRITE_SCOPE", "explicit"))
                 if row["tag_action"] == "error":
                     errors.append({"source": "owner-tag", "code": row["tag_reason"]})
                     enabled = False

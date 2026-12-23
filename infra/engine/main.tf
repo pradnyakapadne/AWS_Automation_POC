@@ -8,8 +8,11 @@ locals {
   scan_lock_table      = "${var.poc_id}-delivery"
   scan_lock_table_arn  = "arn:aws:dynamodb:${var.region}:${var.account_id}:table/${local.scan_lock_table}"
   tag_resource_types   = { i = "instance", vol = "volume", eipalloc = "elastic-ip" }
-  tag_resources        = [for resource_id in sort(tolist(var.owner_write_resource_ids)) : "arn:aws:ec2:${var.region}:${var.account_id}:${local.tag_resource_types[split("-", resource_id)[0]]}/${resource_id}"]
+  tag_resources        = var.owner_write_scope == "account" ? [for kind in sort(values(local.tag_resource_types)) : "arn:aws:ec2:${var.region}:${var.account_id}:${kind}/*"] : [for resource_id in sort(tolist(var.owner_write_resource_ids)) : "arn:aws:ec2:${var.region}:${var.account_id}:${local.tag_resource_types[split("-", resource_id)[0]]}/${resource_id}"]
   normalized_allowlist = distinct([for email in var.owner_allowlist : lower(trimspace(email))])
+  owner_write_conditions = merge({ "aws:RequestedRegion" = var.region, "aws:RequestTag/owner" = local.normalized_allowlist }, var.owner_write_scope == "explicit" ? {
+    "ec2:ResourceTag/poc_id" = var.poc_id
+  } : {})
 }
 resource "terraform_data" "boundary" {
   lifecycle {
@@ -22,8 +25,12 @@ resource "terraform_data" "boundary" {
       error_message = "Mapped owner principals must belong to this standalone account."
     }
     precondition {
-      condition     = !var.enable_owner_tag_write || (length(var.identity_map) > 0 && length(var.owner_allowlist) > 0 && length(var.owner_write_resource_ids) > 0)
-      error_message = "Owner writes require an approved explicit mapping, email allowlist and exact resource IDs."
+      condition     = !var.enable_owner_tag_write || (length(var.identity_map) > 0 && length(var.owner_allowlist) > 0 && (var.owner_write_scope == "account" ? length(var.owner_write_resource_ids) == 0 : length(var.owner_write_resource_ids) > 0))
+      error_message = "Owner writes require an approved identity mapping, email allowlist, and a consistent explicit-ID or account-wide scope."
+    }
+    precondition {
+      condition     = !var.enable_owner_tag_write || alltrue([for email in values(var.identity_map) : contains(local.normalized_allowlist, lower(trimspace(email)))])
+      error_message = "All mapped emails must be in the approved owner allowlist."
     }
   }
 }
@@ -55,16 +62,23 @@ resource "aws_iam_role_policy" "owner_write" {
   count = var.enable_owner_tag_write ? 1 : 0
   name  = "guarded-owner-write"
   role  = aws_iam_role.scanner.id
-  policy = jsonencode({ Version = "2012-10-17", Statement = [{
+  policy = jsonencode({ Version = "2012-10-17", Statement = concat([{
     Effect = "Allow", Action = ["ec2:CreateTags"], Resource = local.tag_resources,
     Condition = {
-      StringEquals                = { "aws:RequestedRegion" = var.region, "ec2:ResourceTag/poc_id" = var.poc_id, "aws:RequestTag/owner" = local.normalized_allowlist },
+      StringEquals                = local.owner_write_conditions,
       "ForAllValues:StringEquals" = { "aws:TagKeys" = ["owner"] },
-      Null = merge({ "aws:RequestTag/owner" = "false" }, var.owner_write_require_absent ? {
+      Null = merge({ "aws:RequestTag/owner" = "false" }, var.owner_write_require_absent || var.owner_write_scope == "account" ? {
         "ec2:ResourceTag/owner" = "true"
       } : {})
     }
-  }] })
+    }], var.owner_write_scope == "account" && !var.owner_write_require_absent ? [{
+    Effect = "Allow", Action = ["ec2:CreateTags"], Resource = local.tag_resources,
+    Condition = {
+      StringEquals                = merge(local.owner_write_conditions, { "ec2:ResourceTag/owner" = "" })
+      "ForAllValues:StringEquals" = { "aws:TagKeys" = ["owner"] }
+      Null                        = { "aws:RequestTag/owner" = "false", "ec2:ResourceTag/owner" = "false" }
+    }
+  }] : []) })
 }
 resource "aws_lambda_function" "scanner" {
   function_name = local.scanner_name
@@ -77,7 +91,7 @@ resource "aws_lambda_function" "scanner" {
 
   reserved_concurrent_executions = -1
   environment {
-    variables = {
+    variables = merge({
       ACCOUNT_ID             = var.account_id
       ACCOUNT_ALIAS          = var.account_alias
       POC_ID                 = var.poc_id
@@ -90,7 +104,7 @@ resource "aws_lambda_function" "scanner" {
       AFTER_HOURS_EXCEPTIONS = jsonencode(var.after_hours_exceptions)
       AWS_MAX_ATTEMPTS       = "4"
       AWS_RETRY_MODE         = "standard"
-    }
+    }, var.owner_write_scope == "account" ? { OWNER_WRITE_SCOPE = "account" } : {})
   }
   depends_on = [aws_cloudwatch_log_group.scanner, aws_iam_role_policy.scanner, aws_iam_role_policy.owner_write, terraform_data.boundary]
 }

@@ -2,7 +2,7 @@
 
 **Status:** Local implementation and offline testing are complete. Repository publication, hosted workflow validation, GitHub deployment environment configuration, AWS authentication/bootstrap, state migration and a verified end-to-end AWS release are pending separate authorization.
 
-**Repository:** [pradnyakapadne/AWS_Automation_Resources_POC](https://github.com/pradnyakapadne/AWS_Automation_Resources_POC), public, GitHub Free, with `main` as the release branch. The approved AWS scope is the existing standalone account in Mumbai (`ap-south-1`).
+**Repository:** [pradnyakapadne/AWS_Automation_POC](https://github.com/pradnyakapadne/AWS_Automation_POC), with `main` as the release branch. Verify public visibility and deployment protection availability before enabling AWS release jobs. The approved AWS scope is the existing standalone account in Mumbai (`ap-south-1`).
 
 ## 1. How the pipeline works
 
@@ -32,7 +32,7 @@ Separate policy releases update the three YAML policy files and active manifest 
 | File | Role |
 |---|---|
 | [local-validation.yml](../.github/workflows/local-validation.yml) | Run on pull requests, main pushes, manual dispatch and workflow calls. Python tests, policy validation, mocked Terraform tests, dependency audit, ZIP, preview and scanner Docker build/import. |
-| [image-release.yml](../.github/workflows/image-release.yml) | Validate and build the scanner, hash the image archive, and wait for approval. Publish the same image to the existing ECR repository with a unique immutable tag and verify its digest. |
+| [image-release.yml](../.github/workflows/image-release.yml) | Validate the revision, wait for the protected environment approval, build and smoke-test an image from the same revision, publish it with a unique immutable tag and verify its digest. |
 | [policy-release.yml](../.github/workflows/policy-release.yml) | Validate and independently publish or roll back the active S3 policy manifest. Verify object versions and checksums, and require a compatible active Custodian runtime. |
 | [terraform-plan.yml](../.github/workflows/terraform-plan.yml) | Prepare a code-only Terraform plan after approval. Store the exact plan and, for the reporter, exact ZIP privately in S3 with the release manifest. |
 | [terraform-apply.yml](../.github/workflows/terraform-apply.yml) | Require a separate approval with the exact reviewed commit, manifest version and plan SHA-256. Apply the saved plan and verify Lambda package and Terraform convergence. |
@@ -114,9 +114,9 @@ The hosted release script requires an existing versioned remote state containing
 ### Scanner Docker image
 
 1. Identify the reviewed `main` commit. Open **Actions → Publish scanner image (approved)** and dispatch the job with the opaque approval reference after the user authorizes the image-publication operation.
-2. The validation/build jobs install pinned dependencies, run local-equivalent tests, build Linux/AMD64 Docker image from the digest-pinned Lambda base and smoke-test the import without networking. The build records archive SHA-256, image ID and revision.
-3. Verify the build summary and review the exact scope and expected cost before authorizing the protected `poc-image-publish` job. GitHub pauses for required-reviewer approval before accessing AWS.
-4. The approved job verifies its downloaded image archive and image ID, assumes the ECR publisher role, logs in with a temporary token, pushes a unique tag and reads the digest back twice from ECR. Record the verified `sha256:...` digest.
+2. The validation job installs pinned dependencies, runs local-equivalent tests, builds a Linux/AMD64 Docker image from the digest-pinned Lambda base and smoke-tests the import without networking.
+3. Verify the CI result and review the exact revision, publication scope and cost before authorizing the protected `poc-image-publish` job. GitHub pauses for required-reviewer approval before accessing AWS.
+4. The approved job rebuilds the same revision and smoke-tests the actual image to be published, assumes the ECR publisher role, logs in with a temporary token, pushes a unique tag and reads the digest back twice from ECR. Record the verified `sha256:...` digest.
 5. Image publication completes here. The Lambda update is a separate reviewed Terraform plan and apply below. Retain the preceding approved digest for rollback. Tagged ECR images remain stored until a separately approved cleanup.
 
 ### Reporter ZIP and scanner Lambda deployment
