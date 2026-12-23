@@ -2,6 +2,7 @@
 !src
 !src/**
 !requirements.lock
+!config.yml
 !Dockerfile
 **/__pycache__
 **/*.pyc

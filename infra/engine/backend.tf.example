@@ -1,5 +1,0 @@
-# Optional approved pre-existing state backend, separate state key from common.
-# Copy to backend.tf only after reviewing the migration and associated costs.
-terraform {
-  backend "s3" {}
-}

@@ -1,9 +1,0 @@
-{
-  "region": "ap-south-1",
-  "currency": "USD",
-  "as_of": "2026-12-21",
-  "ec2_linux_on_demand_hourly": {"t3.micro": "0.0104"},
-  "ebs_gp3_gib_month": "0.08",
-  "eip_hourly": "0.005",
-  "notes": "Synthetic offline test values only. Never deploy."
-}

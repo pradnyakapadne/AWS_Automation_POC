@@ -6,11 +6,13 @@ terraform {
       version = "= 6.75.0"
     }
   }
+  backend "s3" {}
 }
+
 provider "aws" {
-  region              = var.region
+  region              = "ap-south-1"
   allowed_account_ids = [var.account_id]
   default_tags {
-    tags = { poc_id = var.poc_id, managed_by = "terraform" }
+    tags = { poc_id = "custodian-poc", managed_by = "terraform" }
   }
 }

@@ -1,157 +1,69 @@
-# Cloud Custodian standalone AWS POC
+# Cloud Custodian standalone AWS ownership POC
 
-This repository implements the approved [final plan](docs/02_Cloud_Custodian_Implementation_Plan.md) and [architecture](docs/01_Cloud_Custodian_Architecture.drawio). Cloud Custodian inventories EC2, EBS and Elastic IP resources in Mumbai and supports a daily reporting schedule. A single consolidated report describes ownership, observed usage state, creation evidence and estimated next-24-hour cost.
+EventBridge Scheduler runs one container-image Lambda daily at 17:30 Asia/Kolkata, including weekends. It uses native Cloud Custodian managers to discover eligible resources, reports missing ownership and operational state, optionally applies a verified creator's approved email, and sends one consolidated SES email. CloudWatch Logs records execution outcomes. This README describes the approved simplified design; `docs/` is preserved historical documentation.
 
-## Scope and approvals
+## Scope and configuration
 
-The POC runs in the existing standalone account in Mumbai. Organizational governance and multi-account functionality are prohibited. The account plan must remain as-is to preserve credit eligibility.
+The standalone account boundary applies throughout. Mumbai (`ap-south-1`) is the only regional workload scope. Global-service endpoints are used solely for eligible global resources. No account expansion or administrative governance services are in scope.
 
-Every AWS deployment, policy/image publication, live test, owner write, schedule activation and cleanup requires its own approval and five-day cost estimate. Local commands below use synthetic data. The initial AWS infrastructure has the schedule and owner writes disabled. See [deployment approval sequence](docs/03_Deployment_Approval_Sequence.md).
-
-## Documentation and final status
-
-The Phase 1 POC implementation, approved live and preventive tests, IaC validation and fixture-only cleanup are complete. Common and engine infrastructure is retained with scheduling and automatic owner writes disabled. Use the [documentation index](docs/README.md) to select an audience-specific guide, the [exhaustive testing report](docs/11_Exhaustive_Testing_Report.md) for results, and the [completion report](docs/12_POC_Completion_Report.md) for the final state.
-
-| Capability or task | Current status |
+| Service | Native Custodian types |
 |---|---|
-| Scanner, S3 policy releases, reporting and cost estimation | Completed and tested |
-| Terraform deployment, IAM preventive tests and fixture cleanup | Completed and verified |
-| End-to-end CI/CD pipeline | Local development complete; GitHub publication, hosted validation, protected environment setup, AWS bootstrap and approved end-to-end release verification remain pending |
-| Daily scheduled execution | Disabled — configured at 17:30 IST; activation and first scheduled-run verification pending approval |
-| Automatic owner tagging | Disabled after successful testing — future operational scope, mapping and enablement pending approval |
+| EC2 | `ec2` |
+| EBS | `ebs`, `ebs-snapshot` (owned snapshots only) |
+| Elastic IP | `elastic-ip` (alias `network-addr`) |
+| EKS | `eks`, `eks-nodegroup` |
+| ECS | `ecs`, `ecs-service`, `ecs-task`, `ecs-task-definition`, `ecs-container-instance` |
+| S3 | `s3` (Mumbai general-purpose buckets) |
+| RDS | `rds`, `rds-cluster`, `rds-snapshot`, `rds-cluster-snapshot`, `rds-proxy`, `rds-global-cluster`, `rds-param-group`, `rds-cluster-param-group`, `rds-subnet-group`, `rds-subscription`, `rds-reserved`, `rds-db-shard-group` |
+| DynamoDB | `dynamodb-table` |
+| ELB | `elb`, `app-elb` (ALB/NLB/GWLB), `app-elb-target-group` |
 
-See the [CI/CD local implementation guide](docs/14_CICD_Local_Implementation_Guide.md) for the prepared workflows, setup and release procedure, and the [pending operational implementation plan](docs/13_Pending_Operational_Implementation_Plan.md) for the five-day estimates and approval gates. The completed live tests used five individually approved manual workflow invocations.
+The pinned Custodian version lacks a reviewed native tag-inspection path for `dynamodb-backup`, `s3-directory`, `eks-addon` and `eks-fargate-profile`. These are explicitly reported as unsupported unless excluded. Other service types and workload regions cannot be added through configuration. Global RDS clusters are inventoried once and report-only.
 
-## Project structure
+Edit `config.yml` using the documented three sections. `coverage.mode: all` scans the nine-service scope above; `selected` requires `include` to contain exact listed type names. `exclude` takes precedence. Unknown or duplicate names are rejected. `compliance.tag_key` defaults to `owner`; `CreatedBy` is also supported for automatic verified-creator tagging. Other tag keys may be checked with `auto_tag: false`. `report` flags control the resource detail sections, with coverage and errors always reported.
 
-| Path | Purpose |
-|---|---|
-| `policies/` | Nine detection policies across EC2, EBS and Elastic IP |
-| `src/scanner/` | Custodian inventory, CloudTrail correlation and scoped owner tagging |
-| `src/shared/` | Account guards, immutable run and policy release management |
-| `src/reporter/` | Pricing, HTML/JSON report, DynamoDB send guard and SES |
-| `rates/mumbai.json` | Reviewed AWS public Mumbai rate catalog |
-| `infra/common/` | S3, ECR, DynamoDB, SES identities, reporter, IAM |
-| `infra/engine/` | Scanner, Step Functions, Scheduler, alarm and roles |
-| `infra/fixtures/` | Independently planned minimal targeted test fixtures, separate approval and state |
-| `infra/cicd/` | Locally prepared private remote-state bucket, GitHub OIDC and tightly scoped release roles |
-| `.github/workflows/` | Automatic source validation and separately approved image, policy, plan and Lambda release workflows |
-| `scripts/` | Local build, validation, policy publication and preview |
-| `tests/` | Synthetic unit and stubbed AWS API integration tests |
-| `examples/` | Offline pricing and configuration examples |
+Any nonempty owner is preserved. Empty/absent owners can be auto-tagged only when the infrastructure write switch is enabled, the config requests writes, the precise creation event and approved IAM-user mapping are verified, and the native tagging API is reviewed. Readiness is checked again immediately before the write and the observed result is verified after it. Whitespace-only owners and known IaC ownership conflicts are reported for review. No existing tag is silently replaced. Where safe tagging or creation evidence is unavailable (including S3 whole-tag-set writes, ECS clusters with reusable IDs, EKS node groups and RDS auxiliary resources), report the gap. CloudTrail event history covers 90 days; bounded lookup and ambiguous events can leave resources unresolved. The application never guesses identities from role session names.
 
-## Local setup and validation
+Use the existing private Terraform variables mechanism to supply `account_id`, `image_uri`, `sender_email`, `recipient_emails` and `identity_map`; leave `enable_schedule` and `enable_owner_tag_write` false for the first approved cutover. The latter is an authorization gate in addition to `config.yml`. The existing SES sender/recipient are verified and the account is in the SES sandbox. Reuse them. Keep actual emails, mappings, state and plan values private.
 
-Prerequisites already selected for this POC are Python 3.12, Terraform 1.15.6, Docker Linux containers and AWS CLI v2 (only for later AWS work). The AWS provider is locked to 6.75.0. The runtime package is c7n 0.9.53. Runtime and local development dependencies have hash-locked files. The Linux/AMD64 Lambda base image is pinned by digest in `base-image.lock`.
+## Local checks
 
-PowerShell, from the repository root:
+Run on the local development branch (no AWS calls from these checks):
 
 ```powershell
-uv venv --python 3.12 .venv
-uv pip sync --python .venv\Scripts\python.exe --require-hashes requirements-dev.lock
-$env:AWS_EC2_METADATA_DISABLED = "true"
-.venv\Scripts\python.exe -m scripts.publish_policies validate
-.venv\Scripts\python.exe -m pytest -q
-.venv\Scripts\python.exe -m scripts.build_reporter
-.venv\Scripts\python.exe -m scripts.preview
-terraform fmt -check -recursive infra
-terraform -chdir=infra/common init -backend=false
-terraform -chdir=infra/common validate
-terraform -chdir=infra/common test
-terraform -chdir=infra/engine init -backend=false
-terraform -chdir=infra/engine validate
-terraform -chdir=infra/engine test
-terraform -chdir=infra/fixtures init -backend=false
-terraform -chdir=infra/fixtures validate
-terraform -chdir=infra/fixtures test
-terraform -chdir=infra/cicd init -backend=false
+docker build --platform linux/amd64 --provenance=false -t cloud-custodian-poc:local .
+docker run --rm --network none --entrypoint python cloud-custodian-poc:local -c "from src.handler import validate; print(len(validate()), 'resource policies validated')"
+terraform fmt -check infra infra/cicd
+terraform -chdir=infra init -backend=false -input=false -lockfile=readonly
+terraform -chdir=infra validate
+terraform -chdir=infra/cicd init -backend=false -input=false -lockfile=readonly
 terraform -chdir=infra/cicd validate
-terraform -chdir=infra/cicd test
-.\scripts\build_scanner.ps1
 ```
 
-The Terraform tests use `mock_provider "aws"` and synthetic account IDs. The Custodian integration tests use botocore Stubber with dummy credentials and no network calls. The test-safe script `scripts/validate_local.ps1` runs these checks (using the Python standard-library test runner). Linux equivalents are in `scripts/validate_local.sh` and `scripts/build_scanner.sh`. Public dependency/provider/base-image downloads do not use the AWS account.
+The base image digest and hash-pinned dependencies are embedded in the image build. The application CI runs the dependency advisory audit separately. Native policies are constructed from the reviewed scope in `src/handler.py`, using the pinned Custodian registry, so there is no separate policy publication step.
 
-Generated artifacts:
+## Independent GitHub Actions workflows
 
-- `build/reporter.zip` contains the reporter, regional pricing catalog and pinned pure-Python SDK dependencies.
-- `cloud-custodian-poc:local` is the local Linux container. Operational YAML remains in `policies/`.
-- `build/preview/report.html`, `report.json` and `report.txt` contain synthetic offline reporting examples.
+- **Application:** a source/config/policy/Docker/dependency change triggers offline CI on main and pull requests. For an approved release, dispatch `application.yml` on main with `operation=publish` and the individual approval reference. The protected environment validates and pushes the immutable `scanner-<commit>` image to the existing ECR repository. Review the verified digest before separately dispatching `operation=deploy` with the approved digest. The workflow verifies the commit tag, calls Lambda `update-function-code`, waits for success and verifies the resolved digest. For approved rollback, dispatch `operation=rollback` with the prior ECR digest. No Terraform is run.
+- **Infrastructure:** changes under `infra/` trigger formatting and validation. An approved manual dispatch uses `poc-terraform-plan` to produce a saved private Terraform plan against `state/runtime.tfstate`. Review the exact private plan and checksum before approving `poc-terraform-apply`. The workflow retrieves the exact S3 version, rejects state/config changes or destructive plans and verifies convergence. The existing ECR, Lambda and scheduler identities must already be migrated. The separate `infra/cicd` bootstrap is operator-managed. Application and infrastructure deployment share a concurrency group, and both use OIDC with exact repository/environment matching.
 
-Run dependency audit when network access for the public advisory database is authorized:
+## Reviewed migration proposal — no live operation implied
 
-```powershell
-.venv\Scripts\pip-audit.exe -r requirements.lock --require-hashes --disable-pip --format json --output build/dependency-audit.json
-```
+Current source before simplification is commit `bc07bdc`. The retained runtime is the two-Lambda POC with the existing schedule disabled and owner-tag writes disabled at the latest read-only inspection. The first operation after local review is an approved read-only preflight to confirm those facts, account/region, ECR digest, SES identity, current state object versions and the private approved mapping. Do not infer state from source deletions.
 
-## Configuration and deployment order
+1. Keep the existing schedule disabled. Freeze release jobs and preserve the prior Lambda image/configuration, policy objects and state versions. Use a clean checkout of the prior commit for the legacy Terraform roots. Retain encrypted backups of all three states and private configs, with S3 version IDs and hashes outside Git. The existing private S3 state bucket, OIDC provider and state lockfiles remain in use.
+2. In a separately approved state migration, move the retained resource records from the two existing remote states into `state/runtime.tfstate`. The exact unchanged addresses are:
 
-1. Confirm the actual standalone AWS account ID, region, account plan, credits, service availability and authorized operator principal. Use the approved temporary AWS CLI profile; never copy credentials into this repository. SES addresses may be confirmed separately.
-2. Copy each `terraform.tfvars.example` to the respective private `terraform.tfvars`. Substitute actual approved values. There is independent local Terraform state in `infra/common` and `infra/engine`. State includes private values, so keep it private and back it up securely. For a reviewed pre-existing remote state backend use the sample backend configuration, without using the POC evidence bucket.
-3. Prepare the common Terraform plan after account configuration. Inspect the saved plan and get approval before applying it.
+   | Existing state | Resource addresses to move |
+   |---|---|
+   | `state/common.tfstate` | `aws_ecr_repository.scanner`, `aws_ecr_lifecycle_policy.scanner`, `aws_ecr_repository_policy.scanner` |
+   | `state/engine.tfstate` | `aws_cloudwatch_log_group.scanner`, `aws_iam_role.scanner`, `aws_iam_role_policy.scanner`, `aws_lambda_function.scanner`, `aws_scheduler_schedule_group.poc`, `aws_iam_role.scheduler`, `aws_iam_role_policy.scheduler`, `aws_scheduler_schedule.eod` |
 
-```powershell
-# AWS read-only plan preparation requires the confirmed account/profile.
-$env:AWS_PROFILE = "<approved-profile>"
-aws sts get-caller-identity --profile $env:AWS_PROFILE
-terraform -chdir=infra/common plan -out=common.tfplan
-terraform -chdir=infra/common show common.tfplan
-# Execute only once that exact plan receives explicit approval.
-terraform -chdir=infra/common apply common.tfplan
-terraform -chdir=infra/common output
-```
+   Prepare `terraform state mv` operations on private local copies of the pulled states, checking resource IDs and all records before writing any S3 state. Preserve the legacy state lineages and serials, incrementing as Terraform requires. Verify the new runtime state before reconciling the source states; no simultaneous applies while ownership is in transit. Do not use `terraform state push -force`. Keep every obsolete resource in its original state for the later cleanup review. The absent legacy owner-write policy is not moved; if a fresh preflight finds it, reconcile its exact record before planning. Populate a new private `config/runtime.tfvars.json` from the approved old variables, making flags false. Use the current digest initially. All state and config writes require explicit approval.
+3. Review the `infra/cicd` bootstrap change. It reuses the state bucket, OIDC provider and existing image/plan/apply roles. Separately approve scoped updates for the three role policies to access the new state key and permit the approved runtime operations. Keep the obsolete policy-publisher role until cleanup; do not apply an unreviewed full bootstrap plan that would delete it. Terraform's apply role cannot update Lambda image code. Keep the GitHub release gate closed until state and role verification and protected main-only reviewers are confirmed.
+4. Obtain separate approvals to publish the new image through the application workflow and apply an exact runtime Terraform plan (schedule and tag-write permissions remain disabled). The existing Lambda name, ECR repository, scheduler group and log group must be retained. Terraform introduces a bounded Lambda asynchronous invocation configuration and updates permissions, environment, timeout and scheduler target. Its image URI uses `ignore_changes = [image_uri]`, so subsequent application-only deploys are independent. Reject replacement or deletion of existing retained resources. The old application cannot run against the new environment; keep schedule disabled throughout the configuration/image transition.
+5. After the exact image digest is approved, deploy via the application workflow. Perform an individually approved representative read-only smoke invocation and verify email, nine-service coverage, runtime headroom, status and error reporting. If the whole eligible scan cannot reliably fit within 900 seconds, review a single scheduled ECS Fargate task as a separate design/approval before broad operation. No automatic fallback provisioning. During the first cutover, restoring the legacy image also requires restoring its previously recorded environment, role policy and workflow target through an approved operator rollback. Subsequent simplified image rollbacks use only the prior compatible digest.
+6. Separately approve the guarded owner-write permission and private config update, then the actual write-enabled smoke run using known compliant, verified-creator and unresolved resources. Confirm preserved ownership, IaC conflict reporting, exclusion behavior, failed/inaccessible type reporting, email delivery and runtime. If needed test `auto_tag=false` via its own approved application release. After verification, separately approve activation of the existing 17:30 IST schedule and monitor the first scheduled run. Do not create an additional schedule.
+7. Once replacement behavior and rollback are verified, propose a separate cleanup plan for the legacy reporter Lambda and its role/policies/log group, Step Functions and its role/policy/alarm, the application DynamoDB table, application policy/evidence bucket and old publisher/provisioner roles. Preserve historical evidence as agreed before any bucket deletion; the bucket is versioned and has `force_destroy=false`. Use the original states/checkout and an explicitly reviewed removal configuration, with no recreations of moved resources. Do not apply the original common/engine definitions against states from which resources were moved. Confirm no other consumers before deletion. The Terraform state bucket, lockfiles, ECR, existing workloads, SES identity and all unrelated resources are retained. No fixture infrastructure is created.
 
-SES sandbox delivery requires verified sender and every recipient in Mumbai. The initial common stack can be reviewed and deployed with `enable_email_delivery=false`, an empty sender, empty recipients and no new identities. The reporter can produce S3 evidence but has no SES send permission or email-delivery lock permission. Once the user confirms addresses, present a separate approved plan to configure sender/recipients, create only approved verification identities if needed, and subsequently enable delivery after verification. Creating an identity sends a verification message. Reuse existing verified identities where possible.
-
-4. After separate approval for image publication, authenticate Docker using the approved profile in Mumbai, tag the reviewed local image to the output ECR repository with a unique immutable release tag, push it, and read the pushed ECR digest. Record the repository URI with `@sha256:<digest>`. The common stack grants Lambda image access. Keep the deployed image tagged to prevent the untagged-image lifecycle rule expiring it.
-
-```powershell
-# Individually approved image publication only.
-$repo = terraform -chdir=infra/common output -raw ecr_repository_url
-$registry = $repo.Split('/')[0]
-aws ecr get-login-password --region ap-south-1 --profile $env:AWS_PROFILE | docker login --username AWS --password-stdin $registry
-docker tag cloud-custodian-poc:local "${repo}:<unique-release-tag>"
-docker push "${repo}:<unique-release-tag>"
-aws ecr describe-images --region ap-south-1 --repository-name "<poc-id>/scanner" --image-ids imageTag="<unique-release-tag>"
-```
-
-5. After separate approval, publish initial policies from the local repository using the scoped publisher role/session. The script validates YAML, writes files to a unique release prefix, checks exact object versions and checksums, then uploads the active manifest last. If Git is initialized, pass the reviewed commit hash. Otherwise pass the reviewed source-bundle SHA-256 and retain that bundle/hash in deployment evidence.
-
-```powershell
-# The publication role must be assumed with temporary credentials.
-.venv\Scripts\python.exe -m scripts.publish_policies publish --account <account-id> --bucket <bucket-name> --poc <poc-id> --profile <publisher-profile> --revision <reviewed-revision> --approved
-```
-
-6. Enter common outputs and immutable ECR image URI in the engine private variables. Keep both feature flags false. The scanner uses unreserved Lambda concurrency and an expiry-bounded DynamoDB lease in the existing delivery table. An overlapping invocation skips scanning and reporting. Present an engine plan for approval before applying.
-
-```powershell
-terraform -chdir=infra/engine plan -out=engine.tfplan
-terraform -chdir=infra/engine show engine.tfplan
-# Execute only once that exact deployment receives explicit approval.
-terraform -chdir=infra/engine apply engine.tfplan
-terraform -chdir=infra/engine output
-```
-
-At this point the workflow is inactive and ready for approved standalone-account resource testing.
-
-## Independent policy updates
-
-YAML in Git is the policy source of truth. One file per supported resource type contains an unfiltered inventory rule and candidate filters. Any approved new detection rule using the supported value/boolean filter grammar can be published through S3 without updating the image. Each scan selects one complete manifest, verifies all object versions/checksums and keeps the selection for retries. Invalid releases produce incomplete-scan evidence and suppress writes. Matching rules are listed in the report.
-
-For approved rollback, run `scripts.publish_policies rollback` with the previous `--manifest-version` and the same account/bucket/poc/profile options and explicit approval. All active and prior approved release files must remain available for rollback. The scanner has read-only policy access. New resource types, new SDK permissions, reporting schema changes and runtime upgrades follow the normal reviewed code/infrastructure release process.
-
-## IaC owner tags
-
-Use explicit tags for instances, root EBS volumes, standalone EBS volumes and EIPs. Existing nonblank owner tags, including invalid values, are preserved. The optional Custodian writer requires an exact approved creator mapping, allowlist, matching POC tag and a live recheck of the resource. Its role receives scoped CreateTags only after the approved feature enablement.
-
-When an external owner tag is managed centrally, apply the narrow lifecycle exception for `tags["owner"]` to applicable Terraform resources. For an implicit root volume select one tested provider-supported mechanism (e.g. `volume_tags` with `ignore_changes = [tags["owner"], volume_tags["owner"]]`) and validate the exact provider behavior before enforcement. Supply compliant create-time values for all new resources and replacements. The dedicated POC provisioning role requires a nonempty owner request tag and Mumbai for the three supported creation APIs. Its scope is the dedicated role; no existing account-wide policies are attached or altered.
-
-## Report limitations and later testing
-
-Current state is the actual scan observation, including weekends. Simulated manual dates affect the IST calendar comparison; they do not recreate historical resource state. Creation events are correlated by resource ID; unknown time/creator remains unknown. Rates are public regional estimates, and unsupported prices remain unknown. The report counts independent resources once. Storage and allocated IP charges continue if an instance stops. No paid CloudTrail trail, Config, NAT or continuous EC2 compute is required by the governance service.
-
-The [targeted fixture and testing plan](docs/05_Targeted_Test_Resource_Plan.md) covers the initial separately approved fixture group, state/relationship findings, owner mapping and scoped tagging, IAM enforcement, Terraform drift and cleanup. The fixture plan uses independent state under `infra/fixtures`. Review the saved plan and cost estimate before creating resources, and obtain a distinct approval before each new workflow invocation or mutation.
-
-## Cleanup
-
-Review destruction plans individually with the user. Disable the schedule first, export approved evidence, remove any separately approved fixtures, then review removal of the engine and common stacks in their actual state. The S3 bucket and ECR repository are deliberately protected from force deletion. Delete only confirmed POC-owned objects/versions and images as separate approved operations before removal. Preserve existing email identities when reused and all unrelated account resources.
+Each AWS change, publication, schedule activation, live test, tag write or cleanup requires its own explicit approval with exact reviewed plan/artifact, operational effects and five-day incremental cost. The current Lambda concurrency quota is 10, so reserved concurrency remains unconfigured; the daily invocation and pre-write re-read reduce overlap risk. Asynchronous retries are bounded, and duplicate email remains possible after an uncertain send. Native Custodian enumeration can still consume the remaining Lambda runtime despite SDK timeouts; the representative scan and reporting headroom are a deployment feasibility gate. The report flags partial coverage, unknown tags, unsupported types and unscanned types, and bounds email size with a truncation notice. SES sandbox sending restrictions continue to apply.
