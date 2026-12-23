@@ -1,0 +1,17 @@
+policies:
+  - name: eip-inventory
+    resource: aws.elastic-ip
+  - name: eip-owner-missing
+    resource: aws.elastic-ip
+    filters:
+      - or:
+          - "tag:owner": absent
+          - "tag:owner": ""
+          - type: value
+            key: "tag:owner"
+            op: regex
+            value: '^\s*$'
+  - name: eip-unassociated
+    resource: aws.elastic-ip
+    filters:
+      - AssociationId: absent

@@ -1,0 +1,7 @@
+*
+!src
+!src/**
+!requirements.lock
+!Dockerfile
+**/__pycache__
+**/*.pyc

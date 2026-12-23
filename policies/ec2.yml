@@ -1,0 +1,17 @@
+policies:
+  - name: ec2-inventory
+    resource: aws.ec2
+  - name: ec2-owner-missing
+    resource: aws.ec2
+    filters:
+      - or:
+          - "tag:owner": absent
+          - "tag:owner": ""
+          - type: value
+            key: "tag:owner"
+            op: regex
+            value: '^\s*$'
+  - name: ec2-running
+    resource: aws.ec2
+    filters:
+      - State.Name: running

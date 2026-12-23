@@ -1,0 +1,5 @@
+# Optional approved pre-existing state backend, separate from POC evidence.
+# Copy to backend.tf only after reviewing the migration and associated costs.
+terraform {
+  backend "s3" {}
+}

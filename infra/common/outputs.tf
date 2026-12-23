@@ -1,0 +1,9 @@
+output "bucket_name" { value = aws_s3_bucket.poc.id }
+output "bucket_arn" { value = aws_s3_bucket.poc.arn }
+output "policy_manifest_key" { value = "${local.policy_path}active.json" }
+output "ecr_repository_url" { value = aws_ecr_repository.scanner.repository_url }
+output "reporter_function_arn" { value = aws_lambda_function.reporter.arn }
+output "publisher_role_arn" { value = aws_iam_role.publisher.arn }
+output "provisioner_role_arn" { value = aws_iam_role.provisioner.arn }
+output "delivery_table" { value = aws_dynamodb_table.delivery.name }
+output "reporter_log_group" { value = aws_cloudwatch_log_group.reporter.name }
