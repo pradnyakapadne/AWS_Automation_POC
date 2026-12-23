@@ -20,7 +20,7 @@ run "scoped_release_bootstrap" {
     error_message = "State bucket versioning is required."
   }
   assert {
-    condition     = alltrue([for key, role in aws_iam_role.release : jsondecode(role.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == "repo:pradnyakapadne/AWS_Automation_POC:environment:${local.environments[key].name}"])
+    condition     = alltrue([for key, role in aws_iam_role.release : jsondecode(role.assume_role_policy).Statement[0].Condition.StringEquals["token.actions.githubusercontent.com:sub"] == "repo:pradnyakapadne@88652856/AWS_Automation_POC@1508427469:environment:${local.environments[key].name}"])
     error_message = "OIDC subjects must name exactly the approved repository and environment."
   }
   assert {
