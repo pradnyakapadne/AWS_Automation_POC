@@ -7,11 +7,6 @@ on:
     branches: [main]
     paths: ['infra/**', '.github/workflows/infrastructure.yml']
   workflow_dispatch:
-    inputs:
-      approval_reference:
-        description: Private approval record identifier for the Terraform plan
-        required: true
-        type: string
 permissions:
   contents: read
 concurrency:
@@ -37,7 +32,7 @@ jobs:
           done
   plan:
     needs: validate
-    if: ${{ github.repository == 'pradnyakapadne/AWS_Automation_POC' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && vars.AWS_RELEASE_ENABLED == 'true' && inputs.approval_reference != '' }}
+    if: ${{ github.repository == 'pradnyakapadne/AWS_Automation_POC' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && vars.AWS_RELEASE_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     environment: poc-terraform-plan
     timeout-minutes: 20
@@ -46,6 +41,7 @@ jobs:
       id-token: write
     outputs:
       changes: ${{ steps.plan.outputs.changes }}
+      release_id: ${{ steps.release.outputs.release_id }}
       plan_key: ${{ steps.plan.outputs.plan_key }}
       version: ${{ steps.plan.outputs.version }}
       digest: ${{ steps.plan.outputs.digest }}
@@ -54,6 +50,12 @@ jobs:
       ACCOUNT: ${{ secrets.AWS_ACCOUNT_ID }}
       AWS_REGION: ap-south-1
     steps:
+      - name: Generate release ID
+        id: release
+        run: |
+          release_id="$(date -u +%Y%m%d)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf 'release_id=%s\n' "$release_id" >> "$GITHUB_OUTPUT"
+          printf 'Release ID: %s\n' "$release_id" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -70,6 +72,8 @@ jobs:
           role-duration-seconds: 1800
       - name: Prepare exact private plan for review
         id: plan
+        env:
+          RELEASE_ID: ${{ steps.release.outputs.release_id }}
         run: |
           set -euo pipefail
           umask 077
@@ -98,7 +102,7 @@ jobs:
           version=$(aws s3api put-object --bucket "$bucket" --key "$key" --body "$work/release.tfplan" --server-side-encryption AES256 --if-none-match '*' --expected-bucket-owner "$ACCOUNT" --query VersionId --output text)
           [[ "$version" != None && "$version" != null && -n "$version" ]]
           printf 'changes=true\nplan_key=%s\nversion=%s\ndigest=%s\nconfig_version=%s\n' "$key" "$version" "$digest" "$config_version" >> "$GITHUB_OUTPUT"
-          printf '\nPrivate plan key: %s\nVersion: %s\nSHA256: %s\nReview the exact plan privately before approving the apply environment.\n' "$key" "$version" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          printf '\nRelease ID: %s\nPrivate plan key: %s\nVersion: %s\nSHA256: %s\nReview the exact plan privately before approving the apply environment.\n' "$RELEASE_ID" "$key" "$version" "$digest" >> "$GITHUB_STEP_SUMMARY"
   apply:
     needs: plan
     if: ${{ needs.plan.outputs.changes == 'true' && github.repository == 'pradnyakapadne/AWS_Automation_POC' && github.ref == 'refs/heads/main' && vars.AWS_RELEASE_ENABLED == 'true' }}
@@ -111,6 +115,7 @@ jobs:
     env:
       ACCOUNT: ${{ secrets.AWS_ACCOUNT_ID }}
       AWS_REGION: ap-south-1
+      RELEASE_ID: ${{ needs.plan.outputs.release_id }}
       PLAN_KEY: ${{ needs.plan.outputs.plan_key }}
       PLAN_VERSION: ${{ needs.plan.outputs.version }}
       PLAN_DIGEST: ${{ needs.plan.outputs.digest }}
@@ -155,4 +160,4 @@ jobs:
           cmp -s "$work/reviewed-drift.json" "$work/current-drift.json" || { echo 'Live drift changed after review; prepare a new plan'; exit 1; }
           terraform -chdir=infra apply -input=false -no-color -lock-timeout=60s "$work/release.tfplan" >"$work/apply.log" 2>&1 || { echo 'Terraform apply failed; reconcile privately before retrying'; exit 1; }
           terraform -chdir=infra plan -input=false -no-color -lock-timeout=60s -detailed-exitcode -var-file="$work/runtime.tfvars.json" >"$work/verify.log" 2>&1 || { echo 'Post-deployment plan requires review'; exit 1; }
-          echo 'Reviewed plan applied and Terraform convergence verified.' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Release ID: %s\nReviewed plan applied and Terraform convergence verified.\n' "$RELEASE_ID" >> "$GITHUB_STEP_SUMMARY"
