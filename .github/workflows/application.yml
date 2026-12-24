@@ -17,10 +17,6 @@ on:
         description: Verified sha256 digest required for deploy or rollback
         type: string
         required: false
-      approval_reference:
-        description: Private approval record identifier
-        type: string
-        required: true
 permissions:
   contents: read
 concurrency:
@@ -47,7 +43,7 @@ jobs:
           docker build --platform linux/amd64 --provenance=false -t cloud-custodian-poc:local .
           docker run --rm --network none --entrypoint python cloud-custodian-poc:local -c 'from src.handler import validate; print(len(validate()), "native resource policies validated")'
   publish:
-    if: ${{ github.repository == 'pradnyakapadne/AWS_Automation_POC' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.operation == 'publish' && vars.AWS_RELEASE_ENABLED == 'true' && inputs.approval_reference != '' }}
+    if: ${{ github.repository == 'pradnyakapadne/AWS_Automation_POC' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.operation == 'publish' && vars.AWS_RELEASE_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: poc-image-publish
@@ -58,6 +54,12 @@ jobs:
       ACCOUNT: ${{ secrets.AWS_ACCOUNT_ID }}
       AWS_REGION: ap-south-1
     steps:
+      - name: Generate release ID
+        id: release
+        run: |
+          release_id="$(date -u +%Y%m%d)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf 'release_id=%s\n' "$release_id" >> "$GITHUB_OUTPUT"
+          printf 'Release ID: %s\n' "$release_id" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
@@ -78,6 +80,8 @@ jobs:
           mask-aws-account-id: true
           role-duration-seconds: 900
       - name: Publish immutable commit image and verify digest
+        env:
+          RELEASE_ID: ${{ steps.release.outputs.release_id }}
         run: |
           set -euo pipefail
           registry="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
@@ -96,9 +100,9 @@ jobs:
           fi
           digest=$(aws ecr describe-images --repository-name custodian-poc/scanner --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          printf 'Reviewed revision: %s\nVerified ECR digest: %s\n' "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Release ID: %s\nReviewed revision: %s\nVerified ECR digest: %s\n' "$RELEASE_ID" "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
   deploy:
-    if: ${{ github.repository == 'pradnyakapadne/AWS_Automation_POC' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.operation == 'deploy' || inputs.operation == 'rollback') && vars.AWS_RELEASE_ENABLED == 'true' && inputs.approval_reference != '' }}
+    if: ${{ github.repository == 'pradnyakapadne/AWS_Automation_POC' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && (inputs.operation == 'deploy' || inputs.operation == 'rollback') && vars.AWS_RELEASE_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: poc-image-publish
@@ -111,6 +115,12 @@ jobs:
       DIGEST: ${{ inputs.image_digest }}
       OPERATION: ${{ inputs.operation }}
     steps:
+      - name: Generate release ID
+        id: release
+        run: |
+          release_id="$(date -u +%Y%m%d)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf 'release_id=%s\n' "$release_id" >> "$GITHUB_OUTPUT"
+          printf 'Release ID: %s\n' "$release_id" >> "$GITHUB_STEP_SUMMARY"
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
         with:
           aws-region: ap-south-1
@@ -119,6 +129,8 @@ jobs:
           mask-aws-account-id: true
           role-duration-seconds: 900
       - name: Deploy or roll back the exact approved digest
+        env:
+          RELEASE_ID: ${{ steps.release.outputs.release_id }}
         run: |
           set -euo pipefail
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -135,4 +147,4 @@ jobs:
           aws lambda update-function-code --function-name custodian-poc-scanner --image-uri "$image" >/dev/null
           aws lambda wait function-updated-v2 --function-name custodian-poc-scanner
           test "$(aws lambda get-function --function-name custodian-poc-scanner --query 'Code.ResolvedImageUri' --output text)" = "$image"
-          printf 'Previous digest: %s\nDeployed digest: %s\n' "${previous##*@}" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Release ID: %s\nPrevious digest: %s\nDeployed digest: %s\n' "$RELEASE_ID" "${previous##*@}" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
