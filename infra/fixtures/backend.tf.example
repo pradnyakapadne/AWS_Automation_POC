@@ -1,4 +1,0 @@
-# Optional reviewed pre-existing state backend; fixtures have independent state.
-terraform {
-  backend "s3" {}
-}

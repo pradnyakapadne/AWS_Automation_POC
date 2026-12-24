@@ -5,14 +5,12 @@ locals {
   repository  = "pradnyakapadne@88652856/AWS_Automation_POC@1508427469"
   oidc_host   = "token.actions.githubusercontent.com"
   bucket_name = "${local.poc}-${var.account_id}-${local.region}-cicd-state"
-  policy_arn  = "arn:aws:s3:::${local.poc}-${var.account_id}-${local.region}"
   ecr_arn     = "arn:aws:ecr:${local.region}:${var.account_id}:repository/${local.poc}/scanner"
-  lambda_arns = [for name in ["scanner", "reporter"] : "arn:aws:lambda:${local.region}:${var.account_id}:function:${local.poc}-${name}"]
+  lambda_arn  = "arn:aws:lambda:${local.region}:${var.account_id}:function:${local.poc}-scanner"
   environments = {
-    image  = { name = "poc-image-publish", role = "ci-image-publisher" }
-    policy = { name = "poc-policy-publish", role = "ci-policy-publisher" }
-    plan   = { name = "poc-terraform-plan", role = "ci-tf-plan" }
-    apply  = { name = "poc-terraform-apply", role = "ci-tf-apply" }
+    image = { name = "poc-image-publish", role = "ci-image-publisher" }
+    plan  = { name = "poc-terraform-plan", role = "ci-tf-plan" }
+    apply = { name = "poc-terraform-apply", role = "ci-tf-apply" }
   }
 }
 
@@ -104,15 +102,7 @@ resource "aws_iam_role_policy" "image" {
   role = aws_iam_role.release["image"].name
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = "ecr:GetAuthorizationToken", Resource = "*" },
-    { Effect = "Allow", Action = ["ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:DescribeImages", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"], Resource = local.ecr_arn }
+    { Effect = "Allow", Action = ["ecr:BatchCheckLayerAvailability", "ecr:InitiateLayerUpload", "ecr:UploadLayerPart", "ecr:CompleteLayerUpload", "ecr:PutImage", "ecr:DescribeImages", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"], Resource = local.ecr_arn },
+    { Effect = "Allow", Action = ["lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:UpdateFunctionCode"], Resource = local.lambda_arn }
   ] })
-}
-
-resource "aws_iam_role_policy" "policy" {
-  name = "publish-policy-release"
-  role = aws_iam_role.release["policy"].name
-  policy = jsonencode({ Version = "2012-10-17", Statement = [{
-    Effect   = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"],
-    Resource = ["${local.policy_arn}/${local.poc}/policies/active.json", "${local.policy_arn}/${local.poc}/policies/releases/*"]
-  }] })
 }

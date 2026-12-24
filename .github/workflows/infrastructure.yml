@@ -1,0 +1,163 @@
+name: Infrastructure CI and approved Terraform deployment
+on:
+  push:
+    branches: [main]
+    paths: ['infra/**', '.github/workflows/infrastructure.yml']
+  pull_request:
+    branches: [main]
+    paths: ['infra/**', '.github/workflows/infrastructure.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.event_name == 'workflow_dispatch' && 'poc-runtime-release' || format('infrastructure-ci-{0}', github.ref) }}
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: '1.15.6'
+          terraform_wrapper: false
+      - run: |
+          terraform fmt -check -recursive infra
+          for stack in infra infra/cicd; do
+            terraform -chdir="$stack" init -backend=false -input=false -lockfile=readonly
+            terraform -chdir="$stack" validate
+          done
+  plan:
+    needs: validate
+    if: ${{ github.repository == 'pradnyakapadne/AWS_Automation_POC' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && vars.AWS_RELEASE_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    environment: poc-terraform-plan
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+      release_id: ${{ steps.release.outputs.release_id }}
+      plan_key: ${{ steps.plan.outputs.plan_key }}
+      version: ${{ steps.plan.outputs.version }}
+      digest: ${{ steps.plan.outputs.digest }}
+      config_version: ${{ steps.plan.outputs.config_version }}
+    env:
+      ACCOUNT: ${{ secrets.AWS_ACCOUNT_ID }}
+      AWS_REGION: ap-south-1
+    steps:
+      - name: Generate release ID
+        id: release
+        run: |
+          release_id="$(date -u +%Y%m%d)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          printf 'release_id=%s\n' "$release_id" >> "$GITHUB_OUTPUT"
+          printf 'Release ID: %s\n' "$release_id" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: '1.15.6'
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          aws-region: ap-south-1
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/custodian-poc-ci-tf-plan
+          allowed-account-ids: ${{ secrets.AWS_ACCOUNT_ID }}
+          mask-aws-account-id: true
+          role-duration-seconds: 1800
+      - name: Prepare exact private plan for review
+        id: plan
+        env:
+          RELEASE_ID: ${{ steps.release.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          umask 077
+          bucket="custodian-poc-$ACCOUNT-$AWS_REGION-cicd-state"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          # A separately approved state migration is a prerequisite. Never plan
+          # against an empty or newly initialized backend.
+          aws s3api head-object --bucket "$bucket" --key state/runtime.tfstate --expected-bucket-owner "$ACCOUNT" >/dev/null
+          terraform -chdir=infra init -input=false -lockfile=readonly -backend-config="bucket=$bucket" -backend-config=key=state/runtime.tfstate -backend-config="region=$AWS_REGION" -backend-config=use_lockfile=true -backend-config=encrypt=true >"$work/init.log" 2>&1 || { echo 'Backend initialization failed; investigate privately'; exit 1; }
+          terraform -chdir=infra state list >"$work/state-list"
+          for address in aws_lambda_function.scanner aws_ecr_repository.scanner aws_scheduler_schedule.eod; do grep -Fxq "$address" "$work/state-list"; done
+          config_version=$(aws s3api get-object --bucket "$bucket" --key config/runtime.tfvars.json --expected-bucket-owner "$ACCOUNT" "$work/runtime.tfvars.json" --query VersionId --output text)
+          [[ "$config_version" != None && "$config_version" != null && -n "$config_version" ]]
+          status=0
+          terraform -chdir=infra plan -input=false -no-color -lock-timeout=60s -detailed-exitcode -var-file="$work/runtime.tfvars.json" -out="$work/release.tfplan" >"$work/plan.log" 2>&1 || status=$?
+          if [[ $status == 0 ]]; then echo 'changes=false' >> "$GITHUB_OUTPUT"; exit 0; fi
+          [[ $status == 2 ]] || { echo 'Terraform plan failed; investigate privately'; exit 1; }
+          terraform -chdir=infra show -json "$work/release.tfplan" > "$work/plan.json"
+          # Print only addresses and action names. Reject replacement/deletion;
+          # obsolete infrastructure cleanup requires a dedicated operator plan.
+          jq '[.resource_changes[] | select(.change.actions != ["no-op"]) | {address,actions:.change.actions}]' "$work/plan.json" >> "$GITHUB_STEP_SUMMARY"
+          jq -e '(.errored != true) and (.complete != false) and (all(.resource_changes[]; (.change.actions | index("delete")) == null))' "$work/plan.json" >/dev/null
+          key="plans/runtime/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/release.tfplan"
+          digest=$(sha256sum "$work/release.tfplan" | cut -d' ' -f1)
+          version=$(aws s3api put-object --bucket "$bucket" --key "$key" --body "$work/release.tfplan" --server-side-encryption AES256 --if-none-match '*' --expected-bucket-owner "$ACCOUNT" --query VersionId --output text)
+          [[ "$version" != None && "$version" != null && -n "$version" ]]
+          printf 'changes=true\nplan_key=%s\nversion=%s\ndigest=%s\nconfig_version=%s\n' "$key" "$version" "$digest" "$config_version" >> "$GITHUB_OUTPUT"
+          printf '\nRelease ID: %s\nPrivate plan key: %s\nVersion: %s\nSHA256: %s\nReview the exact plan privately before approving the apply environment.\n' "$RELEASE_ID" "$key" "$version" "$digest" >> "$GITHUB_STEP_SUMMARY"
+  apply:
+    needs: plan
+    if: ${{ needs.plan.outputs.changes == 'true' && github.repository == 'pradnyakapadne/AWS_Automation_POC' && github.ref == 'refs/heads/main' && vars.AWS_RELEASE_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    environment: poc-terraform-apply
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ACCOUNT: ${{ secrets.AWS_ACCOUNT_ID }}
+      AWS_REGION: ap-south-1
+      RELEASE_ID: ${{ needs.plan.outputs.release_id }}
+      PLAN_KEY: ${{ needs.plan.outputs.plan_key }}
+      PLAN_VERSION: ${{ needs.plan.outputs.version }}
+      PLAN_DIGEST: ${{ needs.plan.outputs.digest }}
+      CONFIG_VERSION: ${{ needs.plan.outputs.config_version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: '1.15.6'
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a
+        with:
+          aws-region: ap-south-1
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/custodian-poc-ci-tf-apply
+          allowed-account-ids: ${{ secrets.AWS_ACCOUNT_ID }}
+          mask-aws-account-id: true
+          role-duration-seconds: 1800
+      - name: Apply exact versioned plan after approval
+        run: |
+          set -euo pipefail
+          umask 077
+          bucket="custodian-poc-$ACCOUNT-$AWS_REGION-cicd-state"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          [[ "$PLAN_KEY" =~ ^plans/runtime/[0-9]+-[0-9]+/release\.tfplan$ && "$PLAN_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          aws s3api get-object --bucket "$bucket" --key "$PLAN_KEY" --version-id "$PLAN_VERSION" --expected-bucket-owner "$ACCOUNT" "$work/release.tfplan" >/dev/null
+          test "$(sha256sum "$work/release.tfplan" | cut -d' ' -f1)" = "$PLAN_DIGEST"
+          test "$(aws s3api head-object --bucket "$bucket" --key config/runtime.tfvars.json --expected-bucket-owner "$ACCOUNT" --query VersionId --output text)" = "$CONFIG_VERSION"
+          aws s3api get-object --bucket "$bucket" --key config/runtime.tfvars.json --version-id "$CONFIG_VERSION" --expected-bucket-owner "$ACCOUNT" "$work/runtime.tfvars.json" >/dev/null
+          aws s3api head-object --bucket "$bucket" --key state/runtime.tfstate --expected-bucket-owner "$ACCOUNT" >/dev/null
+          terraform -chdir=infra init -input=false -lockfile=readonly -backend-config="bucket=$bucket" -backend-config=key=state/runtime.tfstate -backend-config="region=$AWS_REGION" -backend-config=use_lockfile=true -backend-config=encrypt=true >"$work/init.log" 2>&1 || { echo 'Backend initialization failed'; exit 1; }
+          # The application owns image_uri. Its earlier release can refresh
+          # code metadata in both plans, so compare reviewed and current drift
+          # rather than rejecting the expected image metadata difference.
+          refresh_status=0
+          terraform -chdir=infra plan -refresh-only -input=false -no-color -lock-timeout=60s -detailed-exitcode -var-file="$work/runtime.tfvars.json" -out="$work/refresh.tfplan" >"$work/drift.log" 2>&1 || refresh_status=$?
+          [[ $refresh_status == 0 || $refresh_status == 2 ]] || { echo 'Failed refresh; investigate privately'; exit 1; }
+          terraform -chdir=infra show -json "$work/release.tfplan" | jq -S '(.resource_drift // []) | sort_by(.address)' > "$work/reviewed-drift.json"
+          terraform -chdir=infra show -json "$work/refresh.tfplan" | jq -S '(.resource_drift // []) | sort_by(.address)' > "$work/current-drift.json"
+          cmp -s "$work/reviewed-drift.json" "$work/current-drift.json" || { echo 'Live drift changed after review; prepare a new plan'; exit 1; }
+          terraform -chdir=infra apply -input=false -no-color -lock-timeout=60s "$work/release.tfplan" >"$work/apply.log" 2>&1 || { echo 'Terraform apply failed; reconcile privately before retrying'; exit 1; }
+          terraform -chdir=infra plan -input=false -no-color -lock-timeout=60s -detailed-exitcode -var-file="$work/runtime.tfvars.json" >"$work/verify.log" 2>&1 || { echo 'Post-deployment plan requires review'; exit 1; }
+          printf 'Release ID: %s\nReviewed plan applied and Terraform convergence verified.\n' "$RELEASE_ID" >> "$GITHUB_STEP_SUMMARY"

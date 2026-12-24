@@ -1,0 +1,10 @@
+coverage:
+  mode: all
+  include: []
+  exclude: []
+compliance:
+  tag_key: owner
+  auto_tag: true
+report:
+  include_compliance: true
+  include_running_resources: true
