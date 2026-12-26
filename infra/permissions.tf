@@ -1,71 +1,40 @@
 locals {
-  # Native manager permissions from the pinned registry, including the child
-  # ECS/EKS API calls that the registry's metadata does not enumerate.
-  discovery = [
-    "ec2:DescribeInstances", "ec2:DescribeTags", "ec2:DescribeVolumes", "ec2:DescribeSnapshots", "ec2:DescribeAddresses",
-    "eks:ListClusters", "eks:DescribeCluster", "eks:ListNodegroups", "eks:DescribeNodegroup",
-    "ecs:ListClusters", "ecs:DescribeClusters", "ecs:ListServices", "ecs:DescribeServices", "ecs:ListTasks", "ecs:DescribeTasks", "ecs:ListTaskDefinitions", "ecs:DescribeTaskDefinition", "ecs:ListContainerInstances", "ecs:DescribeContainerInstances", "ecs:ListTagsForResource",
-    "s3:ListAllMyBuckets",
-    "rds:DescribeDBInstances", "rds:DescribeDBClusters", "rds:DescribeDBSnapshots", "rds:DescribeDBClusterSnapshots", "rds:DescribeDBProxies", "rds:DescribeGlobalClusters", "rds:DescribeDBParameterGroups", "rds:DescribeDBClusterParameterGroups", "rds:DescribeDBSubnetGroups", "rds:DescribeEventSubscriptions", "rds:DescribeReservedDBInstances", "rds:DescribeDBShardGroups", "rds:ListTagsForResource",
-    "dynamodb:ListTables", "dynamodb:DescribeTable", "dynamodb:ListTagsOfResource",
-    "elasticloadbalancing:DescribeLoadBalancers", "elasticloadbalancing:DescribeLoadBalancerAttributes", "elasticloadbalancing:DescribeTags", "elasticloadbalancing:DescribeTargetGroups",
-    "tag:GetResources", "cloudtrail:LookupEvents"
-  ]
-  creator_keys  = ["owner", "CreatedBy"]
-  owner_values  = distinct(values(var.identity_map))
-  ec2_resources = [for kind in ["instance", "volume", "elastic-ip"] : "arn:aws:ec2:${local.region}:${local.account}:${kind}/*"]
-  other_tag_actions = {
-    "eks:TagResource"              = ["arn:aws:eks:${local.region}:${local.account}:cluster/*"]
-    "ecs:TagResource"              = [for kind in ["service", "task", "task-definition"] : "arn:aws:ecs:${local.region}:${local.account}:${kind}/*"]
-    "rds:AddTagsToResource"        = [for kind in ["db", "cluster"] : "arn:aws:rds:${local.region}:${local.account}:${kind}:*"]
-    "dynamodb:TagResource"         = ["arn:aws:dynamodb:${local.region}:${local.account}:table/*"]
-    "elasticloadbalancing:AddTags" = [for kind in ["loadbalancer", "targetgroup"] : "arn:aws:elasticloadbalancing:${local.region}:${local.account}:${kind}/*"]
-  }
+  catalog          = yamldecode(file("${path.module}/../policies.yml"))
+  selected         = [for group in local.config.services : local.catalog[group]]
+  regional_reads   = distinct(flatten([for group in local.selected : try(group.read, [])]))
+  global_reads     = distinct(flatten([for group in local.selected : try(group.global_read, [])]))
+  inventory_reads  = setsubtract(local.regional_reads, ["apigateway:GET", "s3:GetBucketTagging"])
+  evidence_regions = distinct(concat(local.config.aws.regions, length(local.global_reads) > 0 && local.config.aws.include_global ? ["us-east-1"] : []))
+  api_paths        = ["/account", "/domainnames", "/restapis", "/restapis/*/resources", "/restapis/*/stages", "/restapis/*/stages/*", "/clientcertificates", "/vpclinks", "/apis", "/apis/*/routes", "/apis/*/stages", "/tags/*"]
+  ses              = local.config.report
 }
 
 resource "aws_iam_role_policy" "scanner" {
   name = "inventory-and-evidence"
   role = aws_iam_role.scanner.id
-  policy = jsonencode({ Version = "2012-10-17", Statement = [
-    { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.scanner.arn}:*" },
-    { Effect = "Allow", Action = local.discovery, Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = local.region } } },
-    { Effect = "Allow", Action = ["s3:GetBucketLocation", "s3:GetBucketTagging"], Resource = "arn:aws:s3:::*", Condition = { StringEquals = { "aws:ResourceAccount" = local.account, "aws:RequestedRegion" = local.region } } },
-    { Effect = "Allow", Action = "ses:SendEmail", Resource = "arn:aws:ses:${local.region}:${local.account}:identity/${var.sender_email}",
-    Condition = { StringEquals = { "ses:FromAddress" = var.sender_email }, "ForAllValues:StringEquals" = { "ses:Recipients" = var.recipient_emails } } }
-  ] })
-}
-
-resource "aws_iam_role_policy" "owner_write" {
-  count = var.enable_owner_tag_write ? 1 : 0
-  name  = "guarded-owner-write"
-  role  = aws_iam_role.scanner.id
   policy = jsonencode({ Version = "2012-10-17", Statement = concat(
-    flatten([for key in local.creator_keys : [for existing in ["absent", "empty"] : {
-      Effect = "Allow", Action = "ec2:CreateTags", Resource = local.ec2_resources,
-      Condition = {
-        StringEquals                = merge({ "aws:RequestedRegion" = local.region, "aws:RequestTag/${key}" = local.owner_values }, existing == "empty" ? { "ec2:ResourceTag/${key}" = "" } : {})
-        "ForAllValues:StringEquals" = { "aws:TagKeys" = [key] }
-        Null                        = { "aws:RequestTag/${key}" = "false", "ec2:ResourceTag/${key}" = existing == "absent" ? "true" : "false" }
-      }
-    }]]),
-    flatten([for key in local.creator_keys : [for existing in ["absent", "empty"] : {
-      Effect = "Allow", Action = "ec2:CreateTags", Resource = "arn:aws:ec2:${local.region}::snapshot/*",
-      Condition = {
-        StringEquals                = merge({ "aws:RequestedRegion" = local.region, "aws:RequestTag/${key}" = local.owner_values, "ec2:Owner" = local.account }, existing == "empty" ? { "ec2:ResourceTag/${key}" = "" } : {})
-        "ForAllValues:StringEquals" = { "aws:TagKeys" = [key] }
-        Null                        = { "aws:RequestTag/${key}" = "false", "ec2:ResourceTag/${key}" = existing == "absent" ? "true" : "false" }
-      }
-    }]]),
-    [for key in local.creator_keys : {
-      Effect = "Allow", Action = keys(local.other_tag_actions), Resource = flatten(values(local.other_tag_actions)),
-      Condition = {
-        StringEquals                = { "aws:RequestedRegion" = local.region, "aws:RequestTag/${key}" = local.owner_values }
-        "ForAllValues:StringEquals" = { "aws:TagKeys" = [key] }
-        Null                        = { "aws:RequestTag/${key}" = "false" }
-      }
-    }],
-    # Custodian uses the Resource Groups Tagging API for RDS and DynamoDB;
-    # AWS also requires the resource-specific tagging permissions above.
-    [{ Effect = "Allow", Action = "tag:TagResources", Resource = "*", Condition = { StringEquals = { "aws:RequestedRegion" = local.region } } }]
+    [
+      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = "${aws_cloudwatch_log_group.scanner.arn}:*" },
+      { Effect = "Allow", Action = "cloudtrail:LookupEvents", Resource = "*",
+      Condition = { StringEquals = { "aws:RequestedRegion" = local.evidence_regions } } },
+      { Effect = "Allow", Action = "ses:SendEmail", Resource = "arn:aws:ses:${local.region}:${local.account}:identity/${local.ses.sender}",
+      Condition = { StringEquals = { "ses:FromAddress" = local.ses.sender }, "ForAllValues:StringEquals" = { "ses:Recipients" = local.ses.recipients } } }
+    ],
+    length(local.inventory_reads) > 0 ? [{
+      Effect    = "Allow", Action = local.inventory_reads, Resource = "*",
+      Condition = { StringEquals = { "aws:RequestedRegion" = local.config.aws.regions } }
+    }] : [],
+    local.config.aws.include_global && length(local.global_reads) > 0 ? [{
+      Effect    = "Allow", Action = local.global_reads, Resource = "*",
+      Condition = { StringEquals = { "aws:RequestedRegion" = "us-east-1" } }
+    }] : [],
+    contains(local.config.services, "APIGateway") ? [{
+      Effect   = "Allow", Action = "apigateway:GET",
+      Resource = flatten([for region in local.config.aws.regions : [for path in local.api_paths : "arn:aws:apigateway:${region}::${path}"]])
+    }] : [],
+    contains(local.config.services, "S3") ? [{
+      Effect    = "Allow", Action = "s3:GetBucketTagging", Resource = "arn:aws:s3:::*",
+      Condition = { StringEquals = { "aws:ResourceAccount" = local.account, "aws:RequestedRegion" = local.config.aws.regions } }
+    }] : []
   ) })
 }

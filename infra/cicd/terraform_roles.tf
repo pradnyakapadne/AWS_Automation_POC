@@ -1,7 +1,6 @@
 locals {
   state_object   = "${aws_s3_bucket.state.arn}/state/runtime.tfstate"
   lock_object    = "${local.state_object}.tflock"
-  config_object  = "${aws_s3_bucket.state.arn}/config/runtime.tfvars.json"
   plan_objects   = "${aws_s3_bucket.state.arn}/plans/runtime/*"
   scanner_role   = "arn:aws:iam::${var.account_id}:role/${local.poc}-scanner"
   scheduler_role = "arn:aws:iam::${var.account_id}:role/${local.poc}-scheduler"
@@ -12,7 +11,7 @@ locals {
     { Effect = "Allow", Action = ["s3:GetBucketLocation", "s3:GetBucketVersioning"], Resource = aws_s3_bucket.state.arn },
     { Effect = "Allow", Action = "s3:ListBucket", Resource = aws_s3_bucket.state.arn,
     Condition = { StringLike = { "s3:prefix" = ["state/runtime.tfstate*", "env:/"] } } },
-    { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = [local.state_object, local.config_object, local.plan_objects] },
+    { Effect = "Allow", Action = ["s3:GetObject", "s3:GetObjectVersion"], Resource = [local.state_object, local.plan_objects] },
     { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], Resource = local.lock_object },
     { Effect = "Allow", Action = ["iam:GetRole", "iam:GetRolePolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies", "iam:ListRoleTags"], Resource = local.runtime_roles },
     { Effect = "Allow", Action = ["lambda:GetFunction", "lambda:GetFunctionConfiguration", "lambda:GetFunctionConcurrency", "lambda:GetFunctionCodeSigningConfig", "lambda:GetFunctionEventInvokeConfig", "lambda:ListFunctionEventInvokeConfigs", "lambda:ListTags", "lambda:GetPolicy", "lambda:ListVersionsByFunction"], Resource = local.lambda_arn },

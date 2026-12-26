@@ -1,6 +1,6 @@
 locals {
   poc    = "custodian-poc"
-  region = "ap-south-1"
+  region = yamldecode(file("${path.module}/../../config.yaml")).aws.home_region
   # New GitHub repositories use the immutable OIDC subject (owner/repository IDs).
   repository  = "pradnyakapadne@88652856/AWS_Automation_POC@1508427469"
   oidc_host   = "token.actions.githubusercontent.com"

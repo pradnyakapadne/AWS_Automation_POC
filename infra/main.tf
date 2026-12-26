@@ -1,7 +1,9 @@
 locals {
-  poc     = "custodian-poc"
-  region  = "ap-south-1"
-  account = var.account_id
+  poc      = "custodian-poc"
+  config   = yamldecode(file("${path.module}/../config.yaml"))
+  region   = local.config.aws.home_region
+  revision = sha256(join("", [for filename in ["config.yaml", "policies.yml"] : file("${path.module}/../${filename}")]))
+  account  = local.config.aws.account_id
 }
 
 resource "aws_ecr_repository" "scanner" {
@@ -52,28 +54,25 @@ resource "aws_lambda_function" "scanner" {
 
   environment {
     variables = {
-      ACCOUNT_ID             = local.account
-      ENABLE_OWNER_TAG_WRITE = tostring(var.enable_owner_tag_write)
-      IDENTITY_MAP           = jsonencode(var.identity_map)
-      SENDER                 = var.sender_email
-      RECIPIENTS             = jsonencode(var.recipient_emails)
-      AWS_MAX_ATTEMPTS       = "2"
-      AWS_RETRY_MODE         = "standard"
+      ACCOUNT_ID       = local.account
+      SCAN_REVISION    = local.revision
+      AWS_MAX_ATTEMPTS = "2"
+      AWS_RETRY_MODE   = "standard"
     }
   }
   lifecycle {
     prevent_destroy = true
     ignore_changes  = [image_uri]
     precondition {
-      condition     = startswith(var.image_uri, "${local.account}.dkr.ecr.${local.region}.amazonaws.com/")
+      condition     = startswith(var.image_uri, "${aws_ecr_repository.scanner.repository_url}@sha256:")
       error_message = "Use the approved account's ECR repository."
     }
     precondition {
-      condition     = alltrue([for principal in keys(var.identity_map) : startswith(principal, "arn:aws:iam::${local.account}:user/")]) && (!var.enable_owner_tag_write || length(var.identity_map) > 0)
-      error_message = "Owner writes require an approved mapping of IAM users in this account."
+      condition     = local.account == var.account_id && !local.config.ownership.auto_tag && length(local.config.aws.regions) > 0
+      error_message = "Check the approved account, regional scope and mandatory report-only setting."
     }
   }
-  depends_on = [aws_cloudwatch_log_group.scanner, aws_iam_role_policy.scanner, aws_iam_role_policy.owner_write]
+  depends_on = [aws_cloudwatch_log_group.scanner, aws_iam_role_policy.scanner]
 }
 resource "aws_lambda_function_event_invoke_config" "scanner" {
   function_name                = aws_lambda_function.scanner.function_name
@@ -102,9 +101,9 @@ resource "aws_iam_role_policy" "scheduler" {
 resource "aws_scheduler_schedule" "eod" {
   name                         = "${local.poc}-eod"
   group_name                   = aws_scheduler_schedule_group.poc.name
-  schedule_expression          = "cron(30 17 * * ? *)"
-  schedule_expression_timezone = "Asia/Kolkata"
-  state                        = var.enable_schedule ? "ENABLED" : "DISABLED"
+  schedule_expression          = local.config.schedule.expression
+  schedule_expression_timezone = local.config.schedule.timezone
+  state                        = local.config.schedule.enabled ? "ENABLED" : "DISABLED"
   flexible_time_window { mode = "OFF" }
   target {
     arn      = aws_lambda_function.scanner.arn

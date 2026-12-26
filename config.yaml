@@ -1,0 +1,48 @@
+# Synthetic CI example. Use synthetic values in Git. Keep the populated file private.
+aws:
+  account_id: "114123977587"  # Replace with the approved standalone account ID.
+  home_region: ap-south-1
+  regions:
+    - ap-south-1
+    - us-east-1
+    # Add further approved regional targets here for the client deployment.
+  include_global: true
+
+services:
+  - EC2
+  - EIP
+  - EBS
+  - DynamoDB
+  - CloudWatch
+  - Lambda
+  - VPC
+  - WAF
+  - SecretsManager
+  - Route53
+  - ELB
+  - EventBridge  # CloudWatch Events
+  - S3
+  - RDS
+  - ECR
+  - APIGateway
+  - EKS
+  - ECS
+  - CloudFront
+
+ownership:
+  tag_key: owner
+  auto_tag: false
+  allowed_email_domains:
+    - "@gmail.com"
+    - "@virtuecloud.io"
+
+schedule:
+  enabled: false
+  expression: "cron(30 17 * * ? *)"
+  timezone: Asia/Kolkata
+
+report:
+  sender: "pradnyakapadne@gmail.com"
+  recipients:
+    - "pradnyakapadne@gmail.com"
+  include_running_resources: true

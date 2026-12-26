@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AWS resource ownership</title>
+</head>
+<body style="margin:0;background:#eff3f7;color:#172f43;font-family:Arial,sans-serif">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td align="center" style="padding:16px 5px">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:740px;background:white;border:1px solid #d9e3eb">
+<tr><td style="background:#102e46;color:white;padding:22px">
+<div style="font-size:12px;letter-spacing:1.5px;color:#9fdbd5;font-weight:bold">CLOUD CUSTODIAN &nbsp; / &nbsp; DAILY REVIEW</div>
+<h1 style="font-size:25px;margin:10px 0">AWS resource ownership</h1>
+<div style="font-size:14px;line-height:1.6">Account $account &nbsp; · &nbsp; $observed<br>Regions: $regions &nbsp; · &nbsp; Tag: $key &nbsp; · &nbsp; $mode</div>
+</td></tr>
+<tr><td style="padding:18px;font-size:14px;line-height:1.55">
+<div style="background:#edf5f9;border-left:4px solid #20617c;padding:12px"><strong>$status</strong><br>$coverage_note</div>
+<h2 style="font-size:18px;margin:20px 0 8px">Ownership summary</h2>
+<table role="presentation" width="100%" cellspacing="0" cellpadding="10" style="background:#edf5f9;text-align:center;font-size:13px">
+<tr><td>Resources seen<br><strong style="font-size:24px">$total</strong></td><td>Owner present<br><strong style="font-size:24px;color:#006853">$compliant</strong></td><td>Need review<br><strong style="font-size:24px;color:#934508">$review</strong></td></tr>
+</table>
+<p>Before the scan &nbsp; · &nbsp; $existing with owner, $missing missing or empty, $unknown unverified.<br>
+During the scan &nbsp; · &nbsp; $unresolved unresolved. No tags changed.<br>
+After the scan &nbsp; · &nbsp; $remaining missing or empty, $final_unknown unverified.</p>
+<h2 style="font-size:18px;margin:20px 0 8px">Ownership findings</h2>
+<p style="margin:0 0 10px">Review missing or unverified owners first. For resources managed through infrastructure as code (IaC), fix the owner in the deployment code.</p>
+<table width="100%" cellpadding="8" cellspacing="0" style="border-collapse:collapse;table-layout:fixed;text-align:left;font-size:13px;line-height:1.45;word-break:break-word">
+<thead><tr style="background:#153c56;color:#fff">
+<th scope="col" width="26%" align="left">Resource / Region</th>
+<th scope="col" width="21%" align="left">Created through</th>
+<th scope="col" width="22%" align="left">Owner tag</th>
+<th scope="col" width="31%" align="left">Result / Next step</th>
+</tr></thead>
+<tbody>
+$ownership_rows
+</tbody></table>
+<p style="color:#536b7b">$truncation_note</p>
+<h2 style="font-size:18px;margin:20px 0 8px">Coverage and errors</h2>
+<p>$coverage_counts</p>
+$coverage_rows
+<h2 style="font-size:18px;margin:20px 0 8px">Operational status</h2>
+$operational_rows
+<div style="margin-top:20px;background:#f1f5f8;padding:15px;font-size:13px;line-height:1.65">
+<strong>How to read this email</strong><br>
+<b>Partial</b> means some checks could not finish. Totals cover only resources seen.<br>
+<b>Created through</b> shows the likely creation method. Unknown means evidence was missing or conflicting. An SSO sign-in alone cannot confirm manual creation.<br>
+<b>Owner tag</b> shows the recorded value. Missing means absent or empty. Unverified means we could not confirm it.<br>
+<b>Unresolved</b> means the owner needs review. Confirm the managing team before changing a tag.<br>
+<b>Running, attached and allocated</b> describe resource state. They cannot establish actual usage or ownership.
+</div>
+<p style="font-size:12px;color:#536b7b">One report covers the selected regions and eligible global resources. Existing nonempty owner tags are preserved.</p>
+</td></tr></table>
+</td></tr></table>
+</body></html>

@@ -2,7 +2,10 @@
 !src
 !src/**
 !requirements.lock
-!config.yml
+!config.yaml
+!policies.yml
 !Dockerfile
 **/__pycache__
 **/*.pyc
+
+!email-template.html

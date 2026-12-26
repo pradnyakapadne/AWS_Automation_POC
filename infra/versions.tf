@@ -10,7 +10,7 @@ terraform {
 }
 
 provider "aws" {
-  region              = "ap-south-1"
+  region              = local.region
   allowed_account_ids = [var.account_id]
   default_tags {
     tags = { poc_id = "custodian-poc", managed_by = "terraform" }

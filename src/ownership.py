@@ -1,5 +1,6 @@
-"""Resolve missing ownership from verified creation events and apply native tags."""
+"""Resolve missing ownership from verified creation events for human review."""
 import json
+import re
 import time
 from datetime import datetime, timezone
 
@@ -11,6 +12,24 @@ from c7n.utils import jmespath_search
 # evidence. Other creation paths (e.g. restores) remain unresolved.
 # (event, service, event ID expression, resource ID expression, creation time)
 CREATION = {
+    "lambda": ("CreateFunction20150331", "lambda", "requestParameters.functionName", "FunctionName", "LastModified"),
+    "log-group": ("CreateLogGroup", "logs", "requestParameters.logGroupName", "logGroupName", "creationTime"),
+    "eks-nodegroup": ("CreateNodegroup", "eks", "responseElements.nodegroup.nodegroupArn", "nodegroupArn", "createdAt"),
+    "wafv2": ("CreateWebACL", "wafv2", "responseElements.summary.id", "Id", None),
+    "apigwv2": ("CreateApi", "apigateway", "responseElements.apiId", "ApiId", "CreatedDate"),
+    "vpc": ("CreateVpc", "ec2", "responseElements.vpc.vpcId", "VpcId", None),
+    "subnet": ("CreateSubnet", "ec2", "responseElements.subnet.subnetId", "SubnetId", None),
+    "security-group": ("CreateSecurityGroup", "ec2", "responseElements.groupId", "GroupId", None),
+    "eni": ("CreateNetworkInterface", "ec2", "responseElements.networkInterface.networkInterfaceId", "NetworkInterfaceId", None),
+    "nat-gateway": ("CreateNatGateway", "ec2", "responseElements.natGateway.natGatewayId", "NatGatewayId", None),
+    "internet-gateway": ("CreateInternetGateway", "ec2", "responseElements.internetGateway.internetGatewayId", "InternetGatewayId", None),
+    "route-table": ("CreateRouteTable", "ec2", "responseElements.routeTable.routeTableId", "RouteTableId", None),
+    "secrets-manager": ("CreateSecret", "secretsmanager", "responseElements.arn", "ARN", None),
+    "ecr": ("CreateRepository", "ecr", "responseElements.repository.repositoryArn", "repositoryArn", "createdAt"),
+    "s3": ("CreateBucket", "s3", "requestParameters.bucketName", "Name", "CreationDate"),
+    "distribution": ("CreateDistribution", "cloudfront", "responseElements.distribution.id", "Id", None),
+    "hostedzone": ("CreateHostedZone", "route53", "responseElements.hostedZone.id", "Id", None),
+    "rest-api": ("CreateRestApi", "apigateway", "responseElements.id", "id", "createdDate"),
     "ec2": ("RunInstances", "ec2", "responseElements.instancesSet.items[].instanceId", "InstanceId", None),
     "ebs": ("CreateVolume", "ec2", "responseElements.volumeId", "VolumeId", None),
     "ebs-snapshot": ("CreateSnapshot", "ec2", "responseElements.snapshotId", "SnapshotId", None),
@@ -27,8 +46,6 @@ CREATION = {
     "app-elb-target-group": ("CreateTargetGroup", "elasticloadbalancing", "responseElements.targetGroups[].targetGroupArn", "TargetGroupArn", None),
 }
 
-CREATOR_KEYS = {"owner", "CreatedBy"}
-REGION = "ap-south-1"
 OPTIONAL_TAGS = {"ec2", "ebs", "ebs-snapshot", "elastic-ip", "eks", "eks-nodegroup"}
 
 
@@ -51,6 +68,8 @@ def tag_readable(kind, resource):
 
 
 def utc(value):
+    if isinstance(value, (int, float)) and value > 100000000000:
+        return datetime.fromtimestamp(value / 1000, tz=timezone.utc)
     if isinstance(value, str):
         value = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if isinstance(value, datetime) and value.tzinfo is not None:
@@ -58,14 +77,15 @@ def utc(value):
     return None
 
 
-def matched_event(event, specification, resource, account, now):
+def matched_event(event, specification, resource, account, region, now):
     """Match exact successful same-account creation, including temporal evidence for reused names."""
     name, service, event_path, resource_path, date_field = specification
     if (event.get("eventName") != name or event.get("eventSource") != f"{service}.amazonaws.com"
-            or event.get("recipientAccountId") != account or event.get("awsRegion") != REGION
+            or event.get("recipientAccountId") != account or event.get("awsRegion") != region
             or event.get("errorCode") or event.get("errorMessage") or not event.get("eventID")):
         return False
-    identities = jmespath_search(event_path, event)
+    identities = (event["creation_ids"][event_path] if "creation_ids" in event
+                  else jmespath_search(event_path, event))
     identifier = jmespath_search(resource_path, resource)
     if not identifier or identifier not in (identities if isinstance(identities, list) else [identities]):
         return False
@@ -81,8 +101,9 @@ def matched_event(event, specification, resource, account, now):
 
 def creation_events(client, event_name, deadline, cache, throttle):
     """Cache complete bounded lookups per event name for this invocation only."""
-    if event_name in cache:
-        return cache[event_name]
+    key = (client.meta.region_name, event_name)
+    if key in cache:
+        return cache[key]
     events, token = [], None
     try:
         for _ in range(12):
@@ -94,84 +115,92 @@ def creation_events(client, event_name, deadline, cache, throttle):
             if token:
                 args["NextToken"] = token
             page = client.lookup_events(**args)
-            events.extend(json.loads(e["CloudTrailEvent"]) for e in page.get("Events", []))
+            for item in page.get("Events", []):
+                event = json.loads(item["CloudTrailEvent"])
+                # Cache only attribution evidence. Creation payloads can contain client data.
+                compact = {field: event[field] for field in (
+                    "eventName", "eventSource", "recipientAccountId", "awsRegion", "errorCode",
+                    "errorMessage", "eventID", "eventTime", "userIdentity", "invokedBy",
+                    "userAgent", "sessionCredentialFromConsole") if field in event}
+                compact["creation_ids"] = {spec[2]: jmespath_search(spec[2], event)
+                                           for spec in CREATION.values() if spec[0] == event_name}
+                events.append(compact)
             token = page.get("NextToken")
             if not token:
-                cache[event_name] = (events, None)
-                return cache[event_name]
+                cache[key] = (events, None)
+                return cache[key]
     except Exception as exc:
-        cache[event_name] = ([], f"lookup-{error_code(exc)}")
-        return cache[event_name]
-    cache[event_name] = ([], "lookup-runtime-or-page-budget")
-    return cache[event_name]
+        cache[key] = ([], f"lookup-{error_code(exc)}")
+        return cache[key]
+    cache[key] = ([], "lookup-runtime-or-page-budget")
+    return cache[key]
+
+def iac_method(resource):
+    if any(tag_value(resource, f"aws:cloudformation:{key}") for key in ("stack-id", "stack-name", "logical-id")):
+        return "CloudFormation"
+    for key in ("managed_by", "managed-by", "ManagedBy", "managedBy"):
+        marker = str(tag_value(resource, key) or "").lower()
+        if marker in ("terraform", "cloudformation", "cdk", "pulumi", "opentofu"):
+            return "IaC detected"
+    return None
 
 
-def resolve_creator(kind, resource, account, identity_map, trail, deadline, cache, throttle, now):
-    specification = CREATION.get(kind)
-    if not specification:
-        return None, "creation-event-not-reviewed"
-    events, error = creation_events(trail, specification[0], deadline, cache, throttle)
+def session_email(event, account, domains):
+    """Check both the issuing Identity Center role and its STS session."""
+    identity = event.get("userIdentity") or {}
+    issuer = identity.get("sessionContext", {}).get("sessionIssuer", {})
+    role = issuer.get("userName", "")
+    if (identity.get("type") != "AssumedRole" or identity.get("accountId") != account
+            or issuer.get("type") != "Role" or issuer.get("accountId") != account
+            or not re.fullmatch(r"AWSReservedSSO_[\w+=,.@-]+_[a-fA-F0-9]{16}", role)
+            or not re.fullmatch(rf"arn:aws:iam::{account}:role/aws-reserved/sso\.amazonaws\.com/(?:[a-z0-9-]+/)?{re.escape(role)}",
+                                issuer.get("arn", ""))):
+        return None
+    prefix = f"arn:aws:sts::{account}:assumed-role/{role}/"
+    arn = identity.get("arn", "")
+    if not arn.startswith(prefix):
+        return None
+    email = arn[len(prefix):]
+    if issuer.get("principalId") and identity.get("principalId") != f"{issuer['principalId']}:{email}":
+        return None
+    if not re.fullmatch(r"[a-zA-Z0-9_+=-]+(?:\.[a-zA-Z0-9_+=-]+)*@[a-zA-Z0-9.-]+", email):
+        return None
+    local, domain = email.split("@")
+    if f"@{domain.lower()}" in domains:
+        return f"{local}@{domain.lower()}"
+    return None
+
+
+def resolve_creator(kind, resource, account, domains, trail, deadline, cache, throttle, now):
+    marker = iac_method(resource)
+    if marker:
+        return marker, "Update the owner in the deployment code."
+    spec = CREATION.get(kind)
+    if not spec:
+        return "Unknown", "Creation lookup unavailable for this type. Confirm the managing team."
+    events, error = creation_events(trail, spec[0], deadline, cache, throttle)
     if error:
-        return None, error
-    matches = {e["eventID"]: e for e in events if matched_event(e, specification, resource, account, now)}
+        return "Unknown", error
+    matches = {e["eventID"]: e for e in events if matched_event(
+        e, spec, resource, account, trail.meta.region_name, now)}
     if len(matches) != 1:
-        return None, "creation-unknown" if not matches else "creation-ambiguous"
-    identity = next(iter(matches.values())).get("userIdentity") or {}
-    principal = identity.get("arn", "")
-    # IAM users with an explicitly approved mapping are reliable in this POC.
-    # Shared roles, service principals and inferred session names are unresolved.
-    if (identity.get("type") != "IAMUser" or identity.get("accountId") != account
-            or not principal.startswith(f"arn:aws:iam::{account}:user/")):
-        return None, "creator-not-reliable"
-    owner = identity_map.get(principal)
-    return (owner, "verified-creator") if owner else (None, "creator-unmapped")
-
-
-def iac_conflict(resource):
-    return (str(tag_value(resource, "managed_by") or "").lower() == "terraform"
-            or bool(tag_value(resource, "aws:cloudformation:stack-id")))
-
-
-def apply_owner(kind, manager, resource_id, resource, key, email, can_write, account):
-    """Re-read, apply a single native tag, and verify the actual result."""
-    if not can_write:
-        return "unresolved", "writes-disabled"
-    if iac_conflict(resource):
-        return "unresolved", "iac-ownership-review"
-    if tag_value(resource, key) not in (None, ""):
-        return "unresolved", "whitespace-owner-review"
-    try:
-        current = manager.get_resources([resource_id], cache=False)
-        if len(current) != 1 or manager.get_arns(current) != manager.get_arns([resource]):
-            return "unresolved", "resource-changed"
-        fresh = current[0]
-        date_field = CREATION[kind][4]
-        if date_field and (not utc(resource.get(date_field)) or utc(fresh.get(date_field)) != utc(resource.get(date_field))):
-            return "unresolved", "resource-changed"
-        if kind == "ebs-snapshot" and fresh.get("OwnerId") != account:
-            return "unresolved", "resource-scope-unknown"
-        arns = manager.get_arns(current)
-        if not arns or not all(arn.split(":", 5)[3:5] == [REGION, account] for arn in arns):
-            return "unresolved", "resource-scope-unknown"
-        if not tag_readable(kind, fresh):
-            return "unresolved", "fresh-tags-unknown"
-        state = fresh.get("State")
-        if isinstance(state, dict):
-            state = state.get("Name")
-        if str(state).lower() in {"terminated", "shutting-down", "deleting", "deleted"}:
-            return "unresolved", "resource-changed"
-        if tag_value(fresh, key) not in (None, "") or iac_conflict(fresh):
-            return "unresolved", "resource-changed"
-        # Some native actions skip resources or return partial failures. Verify
-        # via the source, bypassing the query cache, before claiming success.
-        action = manager.action_registry["tag"]({"type": "tag", "key": key, "value": email}, manager)
-        action.validate()
-        action.process([fresh])
-        verified = manager.get_resources([resource_id], cache=False)
-        if (len(verified) == 1 and manager.get_arns(verified) == arns
-                and (not date_field or utc(verified[0].get(date_field)) == utc(resource.get(date_field)))
-                and tag_readable(kind, verified[0]) and tag_value(verified[0], key) == email):
-            return "auto-tagged", "verified"
-        return "tag-failed", "post-write-unverified"
-    except Exception as exc:
-        return "tag-failed", error_code(exc)
+        return "Unknown", "No unique creation event. Confirm who manages it."
+    event = next(iter(matches.values()))
+    identity = event.get("userIdentity") or {}
+    agent = str(event.get("userAgent", "")).lower()
+    caller = str(identity.get("invokedBy", "")).lower()
+    if "cloudformation" in caller or "cloudformation" in agent:
+        return "CloudFormation", "Update the stack template."
+    if "terraform" in agent or "opentofu" in agent:
+        return "Terraform / OpenTofu", "Update the module that manages this resource."
+    if any(tool in agent for tool in ("pulumi", "aws-cdk", "crossplane")):
+        return "IaC detected", "Update the deployment code."
+    if caller or identity.get("type") == "AWSService":
+        return "Service / automation", "Review the service or deployment workflow."
+    email = session_email(event, account, domains)
+    if not email:
+        return "Unknown", "Verify creator identity and management method."
+    console = event.get("sessionCredentialFromConsole")
+    if console in ("true", True) and agent.startswith("mozilla/"):
+        return "Likely console (SSO)", f"Confirm management before using {email}."
+    return "SSO / method unknown", "Check whether a deployment tool used this session."

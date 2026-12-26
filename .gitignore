@@ -26,3 +26,5 @@ infra/**/backend.tf
 *.docx
 docs/01_Cloud_Custodian_Codex_Specification.md
 crash.log
+
+config.private.yaml
